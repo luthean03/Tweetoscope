@@ -1,0 +1,159 @@
+stages:
+  - build_pdf
+  - unit_tests
+  - tests_reports
+  - sonar_analysis
+  - pages_publish
+  - build_jar
+  - create_docker_image
+
+latex_2_pdf_job:
+  stage: build_pdf
+  tags:
+    - docker #specifie le runner qui doit exécuter le job
+  image: blang/latex:ctanfull
+  script:
+    - mkdir -p build/pdf #Creer dossier "build/pdf" où stocker le pdf
+    - pdflatex -interaction=nonstopmode -halt-on-error report.tex #Première compilation
+    - pdflatex -interaction=nonstopmode -halt-on-error report.tex #Deuxième compilation pour table des matières et références
+    - cp report.pdf build/pdf #Déplacer le rapport dans le dossier "build/pdf"
+  artifacts:
+    paths:
+      - build/pdf #Garder le dossier "build/pdf" après la fin du job (Obligatoire pour pages)
+    expire_in: 1h
+
+unit_test_job:
+  stage: unit_tests
+  tags:
+    - docker
+  image: maven:latest
+  script:
+    - mvn -f pom.xml clean test
+
+tests_reports_job:
+  stage: tests_reports
+  tags:
+    - docker
+  image: maven:latest
+  script:
+    - mvn -f pom.xml verify jacoco:report
+  artifacts:
+    reports:
+      junit:
+        - target/surefire-reports/TEST-*.xml
+    paths:
+      - target/site/jacoco
+    expire_in: 1d
+
+pages:
+  stage: pages_publish
+  tags:
+    - docker
+  dependencies:
+    - latex_2_pdf_job
+    - tests_reports_job
+  script:
+    - mkdir -p public
+    - cp -r target/site/jacoco/* public/ || echo "No coverage report found"
+    - cp -r build/pdf/* public/ || echo "No PDF found"
+  artifacts:
+    paths:
+      - public
+  only:
+    - main
+
+sonar_analysis_job:
+  stage : sonar_analysis
+  tags:
+    - docker
+  image : maven:latest
+  dependencies:
+    - tests_reports_job
+  script:
+    - mvn verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar -Dsonar.projectKey=centralesupelec_tweetscope
+  only:
+    - main
+
+build_jar_tweetoscope:
+  stage: build_jar
+  tags:
+    - docker
+  image: maven:latest
+  script:
+    - mvn -f pom.xml clean package -DskipTests
+  artifacts:
+    paths:
+      - target/tweetoscope-2.jar
+      - target/dependency
+    expire_in: 1h
+
+create_docker_image_job :
+  stage: create_docker_image
+  dependencies:
+    - build_jar_tweetoscope
+  tags:
+    - docker
+  image:
+    name : gcr.io/kaniko-project/executor:v1.9.0-debug
+    entrypoint: [""]
+  script:
+    # Création du dossier docker config pour Kaniko
+    - mkdir -p /kaniko/.docker
+
+    # Création du fichier d'authentification
+    - |
+    - echo "{\"auths\":{\"$CI_REGISTRY\":{\"username\":\"$CI_DEPLOY_USER\",\"password\":\"$CI_DEPLOY_PASSWORD\"}}}" > /kaniko/.docker/config.json
+
+    # Vérification
+    - cat /kaniko/.docker/config.json
+
+    - |
+      /kaniko/executor \
+      --context "${CI_PROJECT_DIR}" \
+      --dockerfile "${CI_PROJECT_DIR}/src/main/java/tweetoscope/tweetsFilter/Dockerfile.filter" \
+      --destination "${CI_REGISTRY}/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/filter:latest" \
+      --cleanup
+    - |
+      /kaniko/executor \
+      --context "${CI_PROJECT_DIR}" \
+      --dockerfile "${CI_PROJECT_DIR}/src/main/java/tweetoscope/tweetsProducer/Dockerfile.producer" \
+      --destination "${CI_REGISTRY}/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/producer:latest" \
+      --cleanup
+    - |
+      /kaniko/executor \
+      --context "${CI_PROJECT_DIR}" \
+      --dockerfile "${CI_PROJECT_DIR}/src/main/java/tweetoscope/Dockerfile.counter" \
+      --destination "${CI_REGISTRY}/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/counter:latest" \
+      --cleanup
+    - |
+      /kaniko/executor \
+      --context "${CI_PROJECT_DIR}" \
+      --dockerfile "${CI_PROJECT_DIR}/src/main/java/tweetoscope/Dockerfile.extractor" \
+      --destination "${CI_REGISTRY}/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/extractor:latest" \
+      --cleanup
+    - |
+      /kaniko/executor \
+      --context "${CI_PROJECT_DIR}" \
+      --dockerfile "${CI_PROJECT_DIR}/src/main/java/tweetoscope/Dockerfile.kafka" \
+      --destination "${CI_REGISTRY}/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/kafka:latest" \
+      --cleanup
+    - |
+      /kaniko/executor \
+      --context "${CI_PROJECT_DIR}" \
+      --dockerfile "${CI_PROJECT_DIR}/src/main/java/tweetoscope/Dockerfile.topics-init" \
+      --destination "${CI_REGISTRY}/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/topics-init:latest" \
+      --cleanup
+    - |
+      /kaniko/executor \
+      --context "${CI_PROJECT_DIR}" \
+      --dockerfile "${CI_PROJECT_DIR}/src/main/java/tweetoscope/Dockerfile.visualizer" \
+      --destination "${CI_REGISTRY}/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/visualizer:latest" \
+      --cleanup
+    - |
+      /kaniko/executor \
+      --context "${CI_PROJECT_DIR}" \
+      --dockerfile "${CI_PROJECT_DIR}/src/main/java/tweetoscope/Dockerfile.zookeeper" \
+      --destination "${CI_REGISTRY}/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/zookeeper:latest" \
+      --cleanup
+  only:
+    - main

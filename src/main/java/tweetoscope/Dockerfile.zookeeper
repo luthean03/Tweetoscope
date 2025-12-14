@@ -1,0 +1,167 @@
+###############################################################################
+# DOCKERFILE POUR ZOOKEEPER
+###############################################################################
+#
+# Cet fichier crée une image Docker contenant Zookeeper.
+# Zookeeper est le coordinateur central du cluster Kafka.
+#
+# Rôle de Zookeeper :
+# 1. Découverte des brokers Kafka
+# 2. Coordination et consensus
+# 3. Gestion des configurations
+# 4. Élection des leaders
+#
+# Dépendances :
+# - Doit démarrer AVANT Kafka
+# - Doit rester actif pendant tout le cluster Kafka
+#
+# Utilisation :
+#   docker build -f Dockerfile.zookeeper -t zookeeper:latest .
+#   docker run --name zookeeper zookeeper:latest
+#
+###############################################################################
+
+###############################################################################
+# ÉTAPE 1 : Image de base - Zookeeper depuis Confluent
+###############################################################################
+#
+# POURQUOI confluentinc/cp-zookeeper:7.4.0 ?
+# - Confluence Platform : distribution Zookeeper officielle
+# - 7.4.0 : version compatible avec cp-kafka:7.4.0
+# - Pré-configurée avec les bonnes options
+#
+# AVANTAGES :
+# - Image bien maintenue
+# - Compatible avec Kafka Confluent
+# - Pré-optimisée
+#
+FROM confluentinc/cp-zookeeper:7.4.0
+
+###############################################################################
+# ÉTAPE 2 : Définir les variables d'environnement
+###############################################################################
+#
+# ENV = variables d'environnement pour configurer Zookeeper
+#
+# Breakdown de chaque variable :
+#
+# ZOOKEEPER_CLIENT_PORT=2181
+# - Port sur lequel Zookeeper écoute les clients (Kafka, outils, etc.)
+# - 2181 : port standard de Zookeeper
+# - Les brokers Kafka se connectent sur ce port
+#
+# ZOOKEEPER_TICK_TIME=2000
+# - Unité de temps pour Zookeeper (en millisecondes)
+# - 2000 = 2 secondes
+# - Utilisée pour les timeouts et heartbeats
+# - Plus bas = réactivité plus grande (mais plus de bruit réseau)
+#
+# ZOOKEEPER_SYNC_LIMIT=5
+# - Nombre de tick times pour que les followers se synchronisent
+# - 5 ticks × 2000ms = 10 secondes
+# - Si pas sync dans ce délai, le follower est considéré dead
+#
+# ZOOKEEPER_INIT_LIMIT=10
+# - Nombre de tick times pour la connexion initiale
+# - 10 ticks × 2000ms = 20 secondes
+# - Utilisé lors du bootstrap du cluster
+#
+# ZOOKEEPER_MAX_CLIENT_CNXNS=0
+# - Nombre maximum de connexions client par IP
+# - 0 = illimité
+# - Importante pour le développement (beaucoup de reconnexions)
+#
+ENV ZOOKEEPER_CLIENT_PORT=2181 \
+    ZOOKEEPER_TICK_TIME=2000 \
+    ZOOKEEPER_SYNC_LIMIT=5 \
+    ZOOKEEPER_INIT_LIMIT=10 \
+    ZOOKEEPER_MAX_CLIENT_CNXNS=0
+
+###############################################################################
+# ÉTAPE 3 : Exposer le port Zookeeper
+###############################################################################
+#
+# EXPOSE 2181
+# - Documente le port utilisé par Zookeeper
+# - Permet à docker-compose de mapper le port
+# - Port 2181 : port standard de Zookeeper
+#
+EXPOSE 2181
+
+###############################################################################
+# ÉTAPE 4 : Health Check
+###############################################################################
+#
+# HEALTHCHECK = teste la santé du container
+#
+# Breakdown :
+# --interval=10s : teste toutes les 10 secondes
+# --timeout=5s : attend max 5 secondes pour la réponse
+# --retries=5 : le container est marqué "unhealthy" après 5 échecs
+#
+# Commande : echo stat | nc localhost 2181
+# - Envoie la commande "stat" à Zookeeper via netcat
+# - "stat" retourne les statistiques de Zookeeper
+# - Retour 0 = OK, autre = erreur
+#
+# Si le health check échoue :
+# - Docker marque le container comme "unhealthy"
+# - docker-compose peut redémarrer automatiquement
+# - Les outils de monitoring peuvent alerter
+#
+HEALTHCHECK --interval=10s --timeout=5s --retries=5 \
+    CMD echo stat | nc localhost 2181 || exit 1
+
+###############################################################################
+# ÉTAPE 5 : Entrypoint
+###############################################################################
+#
+# ENTRYPOINT = la commande principale du container
+#
+# "/etc/confluent/docker/run" :
+# - Script fourni par l'image Confluent
+# - Configure Zookeeper automatiquement
+# - Démarre le serveur Zookeeper
+# - Utilise les variables ENV définies plus haut
+#
+ENTRYPOINT ["/etc/confluent/docker/run"]
+
+###############################################################################
+# RÉSUMÉ DES ÉTAPES
+###############################################################################
+#
+# 1. Télécharge l'image Zookeeper de Confluent
+# 2. Définit les variables de configuration
+# 3. Expose le port 2181
+# 4. Ajoute un health check
+# 5. Définit l'entrypoint (script de démarrage)
+#
+# Taille finale : ~600-700 MB (même base que Kafka)
+# Temps de démarrage : ~2-3 secondes
+# Utilisation mémoire : ~200-300 MB
+#
+# CONFIGURATION :
+# - Mode single-node (un seul Zookeeper)
+# - Pas de cluster (développement)
+# - Timeouts optimisés pour la latence réseau Docker
+#
+# ORDRE DE DÉMARRAGE IMPORTANT :
+# 1. Zookeeper démarre en premier
+# 2. Kafka attend que Zookeeper soit prêt
+# 3. Autres services démarrent après Kafka
+#
+# PRODUCTION vs DÉVELOPPEMENT :
+#
+# DÉVELOPPEMENT (actuel) :
+# - 1 Zookeeper, 1 Kafka
+# - Pas de réplication
+# - Health check simple
+#
+# PRODUCTION :
+# - 3+ Zookeeper (ensembles)
+# - 3+ Kafka (brokers)
+# - Monitoring actif
+# - Stockage persistant
+# - Network policies isolées
+#
+###############################################################################

@@ -1,0 +1,197 @@
+###############################################################################
+# DOCKERFILE POUR LE BROKER KAFKA
+###############################################################################
+#
+# Cet fichier crée une image Docker contenant le broker Kafka.
+# Kafka est le cœur du pipeline de streaming - tous les messages y transitent.
+#
+# Rôle de Kafka :
+# 1. Reçoit les tweets bruts du producteur
+# 2. Les transmet aux filtres
+# 3. Les filtrés vont aux extracteurs
+# 4. Les hashtags vont au compteur
+# 5. Les résultats vont au visualiseur
+#
+# Dépendances :
+# - Dépend de Zookeeper pour la coordination
+# - Dépend du réseau Docker pour communiquer avec les autres services
+#
+# Utilisation :
+#   docker build -f Dockerfile.kafka -t kafka:latest .
+#   docker run --name kafka kafka:latest
+#
+###############################################################################
+
+###############################################################################
+# ÉTAPE 1 : Image de base - Kafka depuis Confluent
+###############################################################################
+#
+# POURQUOI confluentinc/cp-kafka:7.4.0 ?
+# - Confluence Platform : distribution Kafka officielle et bien maintenue
+# - 7.4.0 : version stable et récente
+# - Inclut Kafka + outils + configuration optimale
+#
+# AVANTAGES :
+# - Image bien maintenue par Confluence (créateur de Kafka)
+# - Pré-configurée avec les bonnes options
+# - Inclut les tools nécessaires (kafka-topics, kafka-broker-api-versions, etc.)
+# - Plus fiable que les images community
+#
+# ALTERNATIVE :
+# - confluentinc/cp-kafka:latest : toujours la dernière version
+# - wurstmeister/kafka : autre option populaire
+#
+FROM confluentinc/cp-kafka:7.4.0
+
+###############################################################################
+# ÉTAPE 2 : Définir les variables d'environnement
+###############################################################################
+#
+# ENV = variables d'environnement pour configurer Kafka
+#
+# Breakdown de chaque variable :
+#
+# KAFKA_BROKER_ID=1
+# - Identifiant unique du broker dans le cluster
+# - En mode single-node, toujours 1
+# - En cluster : 1, 2, 3, etc.
+#
+# KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181
+# - Adresse du service Zookeeper (découverte + coordination)
+# - "zookeeper" : nom du service Docker (docker-compose)
+# - "2181" : port par défaut de Zookeeper
+#
+# KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092
+# - URL que les clients utilisent pour se connecter
+# - "kafka" : nom du service Docker (nom du container)
+# - "9092" : port par défaut de Kafka
+# - PLAINTEXT : protocol sans SSL/TLS (développement)
+#
+# KAFKA_LISTENERS=PLAINTEXT://0.0.0.0:9092
+# - Interface sur laquelle Kafka écoute
+# - "0.0.0.0:9092" : écoute sur tous les interfaces du container
+# - Permet les connexions internes et externes
+#
+# KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
+# - Réplication du topic interne __consumer_offsets
+# - 1 = pas de réplication (développement)
+# - 3+ = réplication (production)
+#
+# KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1
+# - Réplication du topic interne __transaction_state
+# - 1 = pas de réplication (développement)
+# - 3+ = réplication (production)
+#
+# KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1
+# - Minimum d'in-sync replicas pour les transactions
+# - 1 = mode développement
+# - 2+ = mode production
+#
+# KAFKA_AUTO_CREATE_TOPICS_ENABLE=false
+# - Ne pas créer les topics automatiquement
+# - false = oblige à créer explicitement (plus sûr)
+# - true = crée à la première utilisation (rapide mais risqué)
+#
+# KAFKA_LOG_RETENTION_HOURS=168
+# - Durée de rétention des messages (en heures)
+# - 168 = 7 jours (1 semaine)
+# - 24 = 1 jour (développement)
+# - -1 = infini (ne pas supprimer)
+#
+# KAFKA_LOG_CLEANUP_POLICY=delete
+# - Politique de nettoyage des logs
+# - delete = supprime les vieux messages (par défaut)
+# - compact = conserve le dernier message par clé (pour les state stores)
+#
+ENV KAFKA_BROKER_ID=1 \
+    KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181 \
+    KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092 \
+    KAFKA_LISTENERS=PLAINTEXT://0.0.0.0:9092 \
+    KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
+    KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
+    KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
+    KAFKA_AUTO_CREATE_TOPICS_ENABLE=false \
+    KAFKA_LOG_RETENTION_HOURS=168 \
+    KAFKA_LOG_CLEANUP_POLICY=delete
+
+###############################################################################
+# ÉTAPE 3 : Exposer le port Kafka
+###############################################################################
+#
+# EXPOSE 9092
+# - Documente le port utilisé par le service
+# - Permet à docker-compose de mapper le port
+# - Port 9092 : port standard de Kafka (PLAINTEXT)
+#
+# Note : EXPOSE est informatif, les ports réels sont mappés dans docker-compose
+#
+EXPOSE 9092
+
+###############################################################################
+# ÉTAPE 4 : Health Check
+###############################################################################
+#
+# HEALTHCHECK = teste la santé du container
+#
+# Breakdown :
+# --interval=10s : teste toutes les 10 secondes
+# --timeout=5s : attend max 5 secondes pour la réponse
+# --retries=5 : le container est marqué "unhealthy" après 5 échecs
+#
+# Commande : kafka-broker-api-versions --bootstrap-server localhost:9092
+# - Vérifie que le broker répond
+# - Récupère les versions API supportées
+# - Retour 0 = OK, autre = erreur
+#
+HEALTHCHECK --interval=10s --timeout=5s --retries=5 \
+    CMD kafka-broker-api-versions --bootstrap-server localhost:9092 || exit 1
+
+###############################################################################
+# ÉTAPE 5 : Entrypoint
+###############################################################################
+#
+# ENTRYPOINT = la commande principale du container
+#
+# "/etc/confluent/docker/run" :
+# - Script fourni par l'image Confluent
+# - Configure Kafka automatiquement
+# - Démarre le broker Kafka
+# - Utilise les variables ENV définies plus haut
+#
+ENTRYPOINT ["/etc/confluent/docker/run"]
+
+###############################################################################
+# RÉSUMÉ DES ÉTAPES
+###############################################################################
+#
+# 1. Télécharge l'image Kafka de Confluent
+# 2. Définit les variables de configuration
+# 3. Expose le port 9092
+# 4. Ajoute un health check
+# 5. Définit l'entrypoint (script de démarrage)
+#
+# Taille finale : ~600-700 MB
+# Temps de démarrage : ~3-5 secondes
+# Utilisation mémoire : ~500-800 MB
+#
+# CONFIGURATION :
+# - Mode single-node (un seul broker)
+# - Pas de réplication (développement)
+# - 7 jours de rétention
+# - Auto-création des topics DÉSACTIVÉE
+#
+# PRODUCTION vs DÉVELOPPEMENT :
+#
+# DÉVELOPPEMENT (actuel) :
+# - 1 broker, 1 zookeeper
+# - Pas de réplication
+# - Pas de persistence
+#
+# PRODUCTION :
+# - 3+ brokers
+# - Réplication factor = 3
+# - Stockage persistant
+# - SSL/TLS activé
+# - Monitoring avec Prometheus
+#
+###############################################################################

@@ -1,0 +1,175 @@
+###############################################################################
+# DOCKERFILE POUR LE SERVICE TweetFilter
+###############################################################################
+#
+# Cet fichier crée une image Docker contenant le service TweetFilter.
+# Le service filtre les tweets en temps réel via Kafka.
+#
+# Image finale : lean et optimisée pour la production
+# Taille attendue : ~300-400 MB
+#
+# Utilisation :
+#   docker build -f Dockerfile.filter -t tweetfilter:latest .
+#   docker run -e FILTER_TYPE=lang -e FILTER_VALUE=en tweetfilter:latest
+#
+###############################################################################
+
+###############################################################################
+# ÉTAPE 1 : Image de base - Runtime Java
+###############################################################################
+#
+# POURQUOI eclipse-temurin:11-jre-focal ?
+# - Eclipse Temurin : JRE open-source, officiel et bien maintenu
+# - 11 : version Java 11 (LTS - Long Term Support)
+# - jre-focal : Juste le Runtime (pas le JDK), basé sur Ubuntu Focal (20.04)
+#
+# AVANTAGES :
+# - Plus léger que le JDK (pas de compilateur)
+# - Sécurisé et régulièrement mis à jour
+# - Compatible avec Spring Boot et autres frameworks
+# - Focal = version Ubuntu stable et LTS
+#
+# ALTERNATIVE :
+# - openjdk:11-jre : OpenJDK officiel
+# - ibmjava:8-jre : Pour IBM Java 8
+#
+FROM eclipse-temurin:11-jre-focal
+
+###############################################################################
+# ÉTAPE 2 : Définir le répertoire de travail
+###############################################################################
+#
+# WORKDIR /app
+# - Crée et défini /app comme répertoire de travail
+# - Tous les chemins relatifs suivants sont relatifs à /app
+# - Les commandes RUN, COPY, etc. s'exécutent dans ce répertoire
+#
+WORKDIR /app
+
+###############################################################################
+# ÉTAPE 3 : Copier les dépendances du projet
+###############################################################################
+#
+# Contexte du build :
+# - SOURCE : target/dependency (généré par maven lors de `mvn package`)
+# - DESTINATION : /app/dependency/
+#
+# POURQUOI séparer les dépendances ?
+# 1. Meilleur layer caching Docker :
+#    - Couche dépendances change rarement
+#    - Couche JAR change souvent
+#    - Réutilise les couches quand possible
+# 2. Optimise les temps de build
+#
+# FICHIERS COPIÉS :
+# - *.jar : tous les JARs des dépendances Maven
+# - Les dépendances sont listées dans pom.xml
+#
+# EXEMPLE DE STRUCTURE :
+#   target/dependency/
+#   ├── kafka-clients-3.2.1.jar
+#   ├── gson-2.8.9.jar
+#   ├── twitter-api-java-client-2.0.0.jar
+#   ├── ... (autres dépendances)
+#
+COPY target/dependency ./dependency
+
+###############################################################################
+# ÉTAPE 4 : Copier le JAR compilé du projet
+###############################################################################
+#
+# SOURCE : target/tweetoscope-2.jar (généré par `mvn package`)
+# DESTINATION : /app/tweetoscope.jar
+#
+# Le JAR contient :
+# - Code compilé du projet (*.class)
+# - Ressources (fichiers config, XML, etc.)
+# - Manifeste (META-INF/MANIFEST.MF)
+#
+# RENOMMAGE : "tweetoscope-2.jar" → "tweetoscope.jar"
+# - Simplifie les références dans le ENTRYPOINT
+# - Facilite les updates futures
+#
+COPY target/tweetoscope-2.jar ./tweetoscope.jar
+
+###############################################################################
+# ÉTAPE 5 : Définir le ENTRYPOINT (commande exécutée au démarrage)
+###############################################################################
+#
+# ENTRYPOINT = la commande principale du container
+# Elle s'exécute automatiquement quand on lance : docker run
+#
+# Breakdown de la commande :
+#   ["java",                                      # Exécutable Java
+#    "-cp",                                       # Option : ClassPath
+#    "tweetoscope.jar:dependency/*",              # Classes à charger
+#    "tweetoscope.tweetsFilter.TweetFilter"]      # Classe main à exécuter
+#
+# ClassPath -cp :
+# - tweetoscope.jar : Le JAR du projet (contient TweetFilter.class)
+# - dependency/* : Tous les JARs des dépendances
+# - Permet à Java de trouver toutes les classes nécessaires
+#
+# Classe main :
+# - tweetoscope.tweetsFilter.TweetFilter
+# - Exécute la méthode main() de cette classe
+#
+# EXEMPLE D'EXÉCUTION :
+#   java -cp tweetoscope.jar:dependency/* tweetoscope.tweetsFilter.TweetFilter
+#
+ENTRYPOINT ["java", "-cp", "tweetoscope.jar:dependency/*", "tweetoscope.tweetsFilter.TweetFilter"]
+
+###############################################################################
+# ÉTAPE 6 : Définir les arguments par défaut (CMD)
+###############################################################################
+#
+# CMD = arguments par défaut passés au ENTRYPOINT
+# S'ajoutent à la commande ENTRYPOINT
+#
+# Résultat final :
+#   java -cp tweetoscope.jar:dependency/* \
+#        tweetoscope.tweetsFilter.TweetFilter \
+#        kafka:9092 \
+#        filter-group
+#
+# Paramètres :
+# - "kafka:9092" : adresse du broker Kafka (host:port)
+#   Note : "kafka" est le nom du service Docker (docker-compose)
+# - "filter-group" : ID du groupe de consommateurs Kafka
+#
+# OVERRIDE DES ARGUMENTS :
+#   # Utilise les arguments par défaut
+#   docker run tweetfilter:latest
+#
+#   # Override les arguments par défaut
+#   docker run tweetfilter:latest localhost:9092 my-custom-group
+#
+# PARAMÈTRES D'ENVIRONNEMENT :
+# - FILTER_TYPE : type de filtre (lang, recent, none)
+# - FILTER_VALUE : paramètre du filtre
+#
+# EXEMPLE COMPLET :
+#   docker run \
+#     -e FILTER_TYPE=lang \
+#     -e FILTER_VALUE=en \
+#     tweetfilter:latest \
+#     kafka:9092 \
+#     filter-group
+#
+CMD ["kafka:9092", "filter-group"]
+
+###############################################################################
+# RÉSUMÉ DES ÉTAPES
+###############################################################################
+#
+# 1. Télécharge une image Java 11
+# 2. Définit /app comme répertoire de travail
+# 3. Copie les dépendances Maven
+# 4. Copie le JAR compilé du projet
+# 5. Définit la commande à exécuter : java -cp ...
+# 6. Définit les arguments par défaut : kafka:9092 filter-group
+#
+# Taille finale : ~400 MB (JRE + app + dépendances)
+# Temps de démarrage : ~2-3 secondes
+#
+###############################################################################

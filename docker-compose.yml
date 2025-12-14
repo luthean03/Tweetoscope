@@ -1,0 +1,166 @@
+services:
+  # ==========================
+  # ZOOKEEPER
+  # ==========================
+  zookeeper:
+    image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/zookeeper
+    container_name: tweetoscope-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - '2181:2181'
+    volumes:
+      - zookeeper-data:/var/lib/zookeeper/data
+      - zookeeper-log:/var/lib/zookeeper/log
+    networks:
+      - tweetoscope-network
+    healthcheck:
+      test: echo stat | nc localhost 2181
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==========================
+  # KAFKA BROKER
+  # ==========================
+  kafka:
+    image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/kafka
+    container_name: tweetoscope-kafka
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+    ports:
+      - '9092:9092'
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    networks:
+      - tweetoscope-network
+    healthcheck:
+      test: kafka-broker-api-versions --bootstrap-server localhost:9092
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==========================
+  # KAFKA TOPICS INITIALIZATION
+  # ==========================
+  kafka-topics-init:
+    image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/topics-init
+    container_name: tweetoscope-topics-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      REPLICATION_FACTOR: "${REPLICATION_FACTOR:-1}"
+    networks:
+      - tweetoscope-network
+
+  # ==========================
+  # SERVICE 1: TWEETS PRODUCER
+  # ==========================
+  tweets-producer:
+    image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/producer
+    container_name: tweetoscope-producer
+    depends_on:
+      kafka-topics-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      TWEETS_SOURCE: "${TWEETS_SOURCE:-large}"
+    networks:
+      - tweetoscope-network
+    restart: unless-stopped
+
+  # ==========================
+  # SERVICE 2: TWEETS FILTER
+  # ==========================
+  tweets-filter:
+    image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/filter
+    container_name: tweetoscope-filter
+    depends_on:
+      kafka-topics-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      FILTER_TYPE: "${FILTER_TYPE:-none}"
+      FILTER_VALUE: "${FILTER_VALUE:-}"
+    networks:
+      - tweetoscope-network
+    restart: unless-stopped
+
+  # ==========================
+  # SERVICE 3: HASHTAG EXTRACTOR
+  # ==========================
+  hashtag-extractor:
+    image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/extractor
+    container_name: tweetoscope-extractor
+    depends_on:
+      kafka-topics-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+    networks:
+      - tweetoscope-network
+    restart: unless-stopped
+
+  # ==========================
+  # SERVICE 4: HASHTAG COUNTER (with Kafka Streams)
+  # ==========================
+  hashtag-counter:
+    image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/counter
+    container_name: tweetoscope-counter
+    depends_on:
+      kafka-topics-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+    volumes:
+      - kafka-streams-data:/tmp/kafka-streams
+    networks:
+      - tweetoscope-network
+    restart: unless-stopped
+
+  # ==========================
+  # SERVICE 5: WEB VISUALIZER
+  # ==========================
+  web-visualizer:
+    image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/visualizer
+    container_name: tweetoscope-visualizer
+    depends_on:
+      kafka-topics-init:
+        condition: service_completed_successfully
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+    networks:
+      - tweetoscope-network
+    restart: unless-stopped
+
+# ==========================
+# VOLUMES
+# ==========================
+volumes:
+  zookeeper-data:
+    name: tweetoscope-zookeeper-data
+  zookeeper-log:
+    name: tweetoscope-zookeeper-log
+  kafka-data:
+    name: tweetoscope-kafka-data
+  kafka-streams-data:
+    name: tweetoscope-kafka-streams-data
+
+networks:
+  tweetoscope-network:
+    driver: bridge

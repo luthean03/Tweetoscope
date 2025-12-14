@@ -1,0 +1,277 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: zookeeper
+spec:
+  selector:
+    app: zookeeper
+  ports:
+    - port: 2181
+      targetPort: 2181
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zookeeper
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: zookeeper
+  template:
+    metadata:
+      labels:
+        app: zookeeper
+    spec:
+      imagePullSecrets:
+        - name: gitlab-auth
+      containers:
+        - name: zookeeper
+          image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/zookeeper:latest
+          env:
+            - name: ZOOKEEPER_CLIENT_PORT
+              value: "2181"
+            - name: ZOOKEEPER_TICK_TIME
+              value: "2000"
+          ports:
+            - containerPort: 2181
+          readinessProbe:
+            tcpSocket:
+              port: 2181
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 2181
+            initialDelaySeconds: 10
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-service
+spec:
+  selector:
+    app: kafka
+  ports:
+    - port: 9092
+      targetPort: 9092
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka
+  template:
+    metadata:
+      labels:
+        app: kafka
+    spec:
+      imagePullSecrets:
+        - name: gitlab-auth
+      containers:
+        - name: kafka
+          image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/kafka:latest
+          env:
+            - name: KAFKA_BROKER_ID
+              value: "1"
+            - name: KAFKA_ZOOKEEPER_CONNECT
+              value: "zookeeper:2181"
+            - name: KAFKA_LISTENERS
+              value: "PLAINTEXT://0.0.0.0:9092"
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: "PLAINTEXT://kafka-service:9092"
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+              value: "1"
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: "false"
+          ports:
+            - containerPort: 9092
+          readinessProbe:
+            tcpSocket:
+              port: 9092
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 9092
+            initialDelaySeconds: 20
+            periodSeconds: 10
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-topics-init
+spec:
+  template:
+    spec:
+      imagePullSecrets:
+        - name: gitlab-auth
+      restartPolicy: OnFailure
+      initContainers:
+        - name: wait-for-kafka
+          image: busybox
+          command: ['sh', '-c', 'until nc -z kafka-service 9092; do echo waiting for kafka; sleep 3; done']
+      containers:
+        - name: kafka-topics-init
+          image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/topics-init:latest
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "kafka-service:9092"
+            - name: REPLICATION_FACTOR
+              value: "1"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tweets-producer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tweets-producer
+  template:
+    metadata:
+      labels:
+        app: tweets-producer
+    spec:
+      imagePullSecrets:
+        - name: gitlab-auth
+      containers:
+        - name: tweets-producer
+          image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/producer:latest
+          args: ["kafka-service:9092"]
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "kafka-service:9092"
+            - name: TWEETS_SOURCE
+              value: "large"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tweets-filter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tweets-filter
+  template:
+    metadata:
+      labels:
+        app: tweets-filter
+    spec:
+      imagePullSecrets:
+        - name: gitlab-auth
+      containers:
+        - name: tweets-filter
+          image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/filter:latest
+          args: ["kafka-service:9092", "filter-group"]
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "kafka-service:9092"
+            - name: FILTER_TYPE
+              value: "none"
+            - name: FILTER_VALUE
+              value: ""
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hashtag-extractor
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: hashtag-extractor
+  template:
+    metadata:
+      labels:
+        app: hashtag-extractor
+    spec:
+      imagePullSecrets:
+        - name: gitlab-auth
+      containers:
+        - name: hashtag-extractor
+          image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/extractor:latest
+          args: ["kafka-service:9092", "extractor-group"]
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "kafka-service:9092"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hashtag-counter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: hashtag-counter
+  template:
+    metadata:
+      labels:
+        app: hashtag-counter
+    spec:
+      imagePullSecrets:
+        - name: gitlab-auth
+      containers:
+        - name: hashtag-counter
+          image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/counter:latest
+          args: ["kafka-service:9092", "hashtag-counter-app", "5"]
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "kafka-service:9092"
+          volumeMounts:
+            - name: kafka-streams-data
+              mountPath: /tmp/kafka-streams
+      volumes:
+        - name: kafka-streams-data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-visualizer
+spec:
+  type: NodePort
+  selector:
+    app: web-visualizer
+  ports:
+    - port: 8080
+      targetPort: 8080
+      nodePort: 30080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-visualizer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web-visualizer
+  template:
+    metadata:
+      labels:
+        app: web-visualizer
+    spec:
+      imagePullSecrets:
+        - name: gitlab-auth
+      containers:
+        - name: web-visualizer
+          image: gitlab-student.centralesupelec.fr:4567/lucas.pontes/tweetoscope25_group-4_bonnecaze_gouriou_pontes/visualizer:latest
+          args: ["kafka-service:9092", "visualizer-group"]
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "kafka-service:9092"
+          ports:
+            - containerPort: 8080

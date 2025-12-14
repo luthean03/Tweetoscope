@@ -1,0 +1,11 @@
+services:
+  # ==========================
+  # Build Jar
+  # ==========================
+  build-jar:
+    image: maven:latest
+    container_name: build-jar
+    working_dir: /app
+    volumes:
+      - .:/app   # monter le projet local
+    command: mvn clean package -DskipTests

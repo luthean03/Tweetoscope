@@ -1,0 +1,167 @@
+###############################################################################
+# DOCKERFILE POUR LE SERVICE WebVisualizer
+###############################################################################
+#
+# Cet fichier crée une image Docker contenant le service WebVisualizer.
+# Le service expose un interface web pour visualiser le leaderboard en temps réel.
+#
+# Consommation : lit depuis le topic "leaderboard"
+# Interface : serveur HTTP sur le port 8080
+#
+# Accès web : http://localhost:8080/
+#
+# Image finale : lean et optimisée pour la production
+# Taille attendue : ~300-400 MB
+#
+# Utilisation :
+#   docker build -f Dockerfile.visualizer -t webvisualizer:latest .
+#   docker run -p 8080:8080 webvisualizer:latest kafka:9092 visualizer-group
+#
+###############################################################################
+
+###############################################################################
+# ÉTAPE 1 : Image de base - Runtime Java
+###############################################################################
+#
+# POURQUOI eclipse-temurin:11-jre-focal ?
+# - Eclipse Temurin : JRE open-source, officiel et bien maintenu
+# - 11 : version Java 11 (LTS - Long Term Support)
+# - jre-focal : Juste le Runtime (pas le JDK), basé sur Ubuntu Focal (20.04)
+#
+# AVANTAGES :
+# - Plus léger que le JDK (pas de compilateur)
+# - Sécurisé et régulièrement mis à jour
+# - Compatible avec Kafka et HttpServer Java
+# - Focal = version Ubuntu stable et LTS
+#
+FROM eclipse-temurin:11-jre-focal
+
+###############################################################################
+# ÉTAPE 2 : Définir le répertoire de travail
+###############################################################################
+#
+# WORKDIR /app
+# - Crée et défini /app comme répertoire de travail
+# - Tous les chemins relatifs suivants sont relatifs à /app
+#
+WORKDIR /app
+
+###############################################################################
+# ÉTAPE 3 : Copier le JAR compilé du projet
+###############################################################################
+#
+# SOURCE : target/tweetoscope-2.jar (généré par `mvn package`)
+# DESTINATION : /app/tweetoscope.jar
+#
+# Le JAR contient :
+# - Code compilé de WebVisualizer.class
+# - Page HTML de la visualisation (ressources statiques)
+# - HashtagMessage.class
+# - Ressources et configurations
+#
+COPY target/tweetoscope-2.jar ./tweetoscope.jar
+
+###############################################################################
+# ÉTAPE 4 : Copier les dépendances Maven
+###############################################################################
+#
+# SOURCE : target/dependency (généré par maven lors de `mvn package`)
+# DESTINATION : /app/dependency/
+#
+# DÉPENDANCES PRINCIPALES :
+# - kafka-clients : pour consommer depuis Kafka
+# - gson : pour parser les leaderboards JSON
+# - twitter-api-client : pour les objets Tweet
+# - Et autres dépendances transitives
+#
+COPY target/dependency ./dependency
+
+###############################################################################
+# ÉTAPE 5 : Exposer le port HTTP
+###############################################################################
+#
+# EXPOSE 8080
+# - Documente le port utilisé par le serveur HTTP
+# - Permet à docker-compose de mapper le port
+# - Port 8080 : port HTTP standard pour les applications Java
+#
+# Note : EXPOSE est informatif
+# Les ports réels sont mappés dans docker-compose ou docker run -p
+#
+EXPOSE 8080
+
+###############################################################################
+# ÉTAPE 6 : Définir le ENTRYPOINT (commande exécutée au démarrage)
+###############################################################################
+#
+# ENTRYPOINT = la commande principale du container
+#
+# Breakdown :
+#   ["java",                                      # Exécutable Java
+#    "-cp",                                       # ClassPath
+#    "tweetoscope.jar:dependency/*",              # Classes à charger
+#    "tweetoscope.WebVisualizer"]                 # Classe main
+#
+# Classe main : tweetoscope.WebVisualizer
+# - Exécute la méthode main() qui démarre le serveur HTTP
+# - Lance le HttpServer sur le port 8080
+# - Démarre la consommation du topic "leaderboard"
+#
+ENTRYPOINT ["java", "-cp", "tweetoscope.jar:dependency/*", "tweetoscope.WebVisualizer"]
+
+###############################################################################
+# ÉTAPE 7 : Définir les arguments par défaut (CMD)
+###############################################################################
+#
+# CMD = arguments par défaut passés au ENTRYPOINT
+#
+# Résultat final :
+#   java -cp tweetoscope.jar:dependency/* tweetoscope.WebVisualizer \
+#        kafka:9092 \
+#        visualizer-group
+#
+# Paramètres :
+# - "kafka:9092" : adresse du broker Kafka (host:port)
+# - "visualizer-group" : ID du groupe de consommateurs Kafka
+#
+# OVERRIDE DES ARGUMENTS :
+#   # Utilise les arguments par défaut
+#   docker run -p 8080:8080 webvisualizer:latest
+#
+#   # Spécifie un autre broker
+#   docker run -p 8080:8080 webvisualizer:latest localhost:9092 viz-1
+#
+CMD ["kafka:9092", "visualizer-group"]
+
+###############################################################################
+# RÉSUMÉ DES ÉTAPES
+###############################################################################
+#
+# 1. Télécharge une image Java 11
+# 2. Définit /app comme répertoire de travail
+# 3. Copie le JAR compilé
+# 4. Copie les dépendances
+# 5. Expose le port 8080
+# 6. Définit la commande d'exécution
+# 7. Définit les arguments par défaut
+#
+# Taille finale : ~400 MB
+# Temps de démarrage : ~2-3 secondes
+# Utilisation mémoire : ~150-200 MB
+#
+# FLUX DE DONNÉES :
+# - Kafka topic "leaderboard" → WebVisualizer → HTTP server (port 8080)
+#
+# ACCÈS WEB :
+# - URL : http://localhost:8080/
+# - API JSON : http://localhost:8080/api/leaderboard
+#
+# PORT MAPPING (docker-compose) :
+#   ports:
+#     - "8080:8080"  # external:container
+#
+# UTILISATION AVEC DOCKER RUN :
+#   docker run -p 8080:8080 webvisualizer:latest kafka:9092 viz-group
+#   # Accès : http://localhost:8080/
+#
+###############################################################################

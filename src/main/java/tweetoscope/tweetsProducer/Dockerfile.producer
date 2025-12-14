@@ -1,0 +1,211 @@
+###############################################################################
+# DOCKERFILE POUR LE SERVICE TweetsProducer
+###############################################################################
+#
+# Cet fichier crée une image Docker contenant le service TweetsProducer.
+# Le service génère et envoie des tweets vers Kafka en continu.
+#
+# Types de sources de tweets :
+# - random : tweets aléatoires (par défaut)
+# - recorded/mini : tweets depuis un petit fichier de test
+# - large : tweets depuis un grand fichier de test
+# - scenario : tweets d'un scénario prédéfini
+#
+# Image finale : lean et optimisée pour la production
+# Taille attendue : ~300-400 MB
+#
+# Utilisation :
+#   docker build -f Dockerfile.producer -t tweetproducer:latest .
+#   docker run -e TWEETS_SOURCE=random tweetproducer:latest kafka:9092
+#   docker run tweetproducer:latest kafka:9092 scenario
+#
+###############################################################################
+
+###############################################################################
+# ÉTAPE 1 : Image de base - Runtime Java
+###############################################################################
+#
+# POURQUOI eclipse-temurin:11-jre-focal ?
+# - Eclipse Temurin : JRE open-source, officiel et bien maintenu
+# - 11 : version Java 11 (LTS - Long Term Support)
+# - jre-focal : Juste le Runtime (pas le JDK), basé sur Ubuntu Focal (20.04)
+#
+# AVANTAGES :
+# - Plus léger que le JDK (pas de compilateur)
+# - Sécurisé et régulièrement mis à jour
+# - Compatible avec Kafka et autres frameworks
+# - Focal = version Ubuntu stable et LTS
+#
+# ALTERNATIVE :
+# - openjdk:11-jre : OpenJDK officiel
+# - ibmjava:8-jre : Pour IBM Java 8
+#
+FROM eclipse-temurin:11-jre-focal
+
+###############################################################################
+# ÉTAPE 2 : Définir le répertoire de travail
+###############################################################################
+#
+# WORKDIR /app
+# - Crée et défini /app comme répertoire de travail
+# - Tous les chemins relatifs suivants sont relatifs à /app
+# - Les commandes RUN, COPY, etc. s'exécutent dans ce répertoire
+#
+WORKDIR /app
+
+###############################################################################
+# ÉTAPE 3 : Copier le JAR compilé du projet
+###############################################################################
+#
+# SOURCE : target/tweetoscope-2.jar (généré par `mvn package`)
+# DESTINATION : /app/tweetoscope.jar
+#
+# Le JAR contient :
+# - Code compilé du projet (*.class)
+# - Ressources (fichiers config, XML, etc.)
+# - Manifeste (META-INF/MANIFEST.MF)
+#
+# RENOMMAGE : "tweetoscope-2.jar" → "tweetoscope.jar"
+# - Simplifie les références dans le ENTRYPOINT
+# - Facilite les updates futures
+#
+COPY target/tweetoscope-2.jar ./tweetoscope.jar
+
+###############################################################################
+# ÉTAPE 4 : Copier les dépendances du projet
+###############################################################################
+#
+# Contexte du build :
+# - SOURCE : target/dependency (généré par maven lors de `mvn package`)
+# - DESTINATION : /app/dependency/
+#
+# POURQUOI séparer les dépendances ?
+# 1. Meilleur layer caching Docker :
+#    - Couche dépendances change rarement
+#    - Couche JAR change souvent
+#    - Réutilise les couches quand possible
+# 2. Optimise les temps de build
+#
+# FICHIERS COPIÉS :
+# - *.jar : tous les JARs des dépendances Maven
+# - Exemple : kafka-clients, gson, twitter-api-client, etc.
+#
+COPY target/dependency ./dependency
+
+###############################################################################
+# ÉTAPE 5 : Copier les fichiers de données (test bases)
+###############################################################################
+#
+# SOURCE : TestBases/ (répertoire du projet avec les tweets d'essai)
+# DESTINATION : /app/TestBases/
+#
+# FICHIERS COPIÉS :
+# - miniTestBase.txt : petit ensemble de tweets pour les tests rapides
+# - largeTestBase.txt : grand ensemble de tweets pour les tests de charge
+# - scenarioTestBase.txt : tweets pour un scénario spécifique
+#
+# CES FICHIERS SONT NÉCESSAIRES POUR :
+# - Mode "recorded" : rejoue les tweets d'un fichier
+# - Mode "scenario" : utilise des tweets prédéfinis
+# - Si on omettait cette ligne, ces modes échoueraient (fichier non trouvé)
+#
+# Format des fichiers :
+# - JSON Lines : chaque ligne = 1 tweet au format JSON
+# - Exemple :
+#   {"id":"1","text":"Hello world","lang":"en","createdAt":"2023-11-25T14:30:00Z"}
+#   {"id":"2","text":"Bonjour monde","lang":"fr","createdAt":"2023-11-25T14:31:00Z"}
+#
+COPY TestBases ./TestBases
+
+###############################################################################
+# ÉTAPE 6 : Définir le ENTRYPOINT (commande exécutée au démarrage)
+###############################################################################
+#
+# ENTRYPOINT = la commande principale du container
+# Elle s'exécute automatiquement quand on lance : docker run
+#
+# Breakdown de la commande :
+#   ["java",                                         # Exécutable Java
+#    "-cp",                                          # Option : ClassPath
+#    "tweetoscope.jar:dependency/*",                 # Classes à charger
+#    "tweetoscope.tweetsProducer.TweetsProducer"]    # Classe main à exécuter
+#
+# ClassPath -cp :
+# - tweetoscope.jar : Le JAR du projet (contient TweetsProducer.class)
+# - dependency/* : Tous les JARs des dépendances
+# - Permet à Java de trouver toutes les classes nécessaires
+#
+# Classe main :
+# - tweetoscope.tweetsProducer.TweetsProducer
+# - Exécute la méthode main() de cette classe
+#
+# EXEMPLE D'EXÉCUTION :
+#   java -cp tweetoscope.jar:dependency/* tweetoscope.tweetsProducer.TweetsProducer
+#
+ENTRYPOINT ["java", "-cp", "tweetoscope.jar:dependency/*", "tweetoscope.tweetsProducer.TweetsProducer"]
+
+###############################################################################
+# ÉTAPE 7 : Définir les arguments par défaut (CMD)
+###############################################################################
+#
+# CMD = arguments par défaut passés au ENTRYPOINT
+# S'ajoutent à la commande ENTRYPOINT
+#
+# Résultat final :
+#   java -cp tweetoscope.jar:dependency/* \
+#        tweetoscope.tweetsProducer.TweetsProducer \
+#        kafka:9092
+#
+# Paramètres :
+# - "kafka:9092" : adresse du broker Kafka (host:port)
+#   Note : "kafka" est le nom du service Docker (docker-compose)
+#   "9092" : port par défaut de Kafka
+#
+# OVERRIDE DES ARGUMENTS :
+#   # Utilise l'argument par défaut
+#   docker run tweetproducer:latest
+#
+#   # Override pour un broker personnalisé
+#   docker run tweetproducer:latest localhost:9092
+#
+#   # Override avec la source de tweets
+#   docker run tweetproducer:latest kafka:9092 scenario
+#
+# SOURCES DE TWEETS DISPONIBLES :
+# - random : tweets aléatoires (par défaut, pas besoin d'argument 2)
+# - scenario : tweets du scénario prédéfini
+# - recorded ou mini : petit fichier de test (TestBases/miniTestBase.txt)
+# - large : grand fichier de test (TestBases/largeTestBase.txt)
+#
+# EXEMPLE COMPLET :
+#   docker run \
+#     --network my-network \
+#     -e TWEETS_SOURCE=scenario \
+#     tweetproducer:latest \
+#     kafka:9092 \
+#     scenario
+#
+CMD ["kafka:9092"]
+
+###############################################################################
+# RÉSUMÉ DES ÉTAPES
+###############################################################################
+#
+# 1. Télécharge une image Java 11
+# 2. Définit /app comme répertoire de travail
+# 3. Copie le JAR compilé du projet
+# 4. Copie les dépendances Maven
+# 5. Copie les fichiers de données (test bases pour modes recorded/scenario)
+# 6. Définit la commande à exécuter : java -cp ...
+# 7. Définit les arguments par défaut : kafka:9092
+#
+# Taille finale : ~400 MB (JRE + app + dépendances)
+# Temps de démarrage : ~2-3 secondes
+# Utilisation mémoire : ~200-300 MB au runtime
+#
+# NOTES IMPORTANTES :
+# - Les fichiers TestBases doivent exister dans le build context
+# - Le répertoire target/dependency doit être généré (mvn dependency:copy-dependencies)
+# - Le JAR doit être compilé (mvn clean package)
+#
+###############################################################################

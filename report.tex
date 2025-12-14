@@ -1,0 +1,725 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[french]{babel}
+
+% Packages divers
+\usepackage{hyperref}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+\usepackage{longtable}
+
+% Listings + YAML custom
+\usepackage{listings}
+\lstdefinelanguage{yaml}{
+    basicstyle=\ttfamily\small,
+    sensitive=true,
+    morestring=[b]",
+    morecomment=[l]{\#},
+    morekeywords={true,false,null}
+}
+
+\lstdefinelanguage{docker}{
+    keywords={FROM,WORKDIR,COPY,ENTRYPOINT,CMD,RUN,ENV,EXPOSE,USER,ARG,LABEL,VOLUME,ADD},
+    keywordstyle=\color{blue}\bfseries,
+    comment=[l]{\#},
+    commentstyle=\color{gray}\itshape,
+    string=[b]",
+    stringstyle=\color{red},
+    sensitive=true
+}
+
+\geometry{margin=1in}
+
+
+\author{Lucas Bonnecaze, Louis Gouriou, Erwan Pontes}
+\title{Rapport de Projet Approfondi\\Tweetoscope: Système Distribué d'Analyse de Tweets}
+\date{\today}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.95,0.95,0.92}
+
+\lstset{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{magenta},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codepurple},
+    basicstyle=\ttfamily\small,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=5pt,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{Tweetoscope}
+\rhead{BONNECAZE, GOURIOU, PONTES}
+\cfoot{Page \thepage\ sur \pageref{LastPage}}
+
+\begin{document}
+
+\maketitle
+\begin{center}
+    \includegraphics[width=0.8\textwidth]{Instructions/webvizualizer.png}
+\end{center}
+\newpage
+\tableofcontents
+\newpage
+
+\section{Introduction}
+
+\subsection{Contexte du Projet}
+
+Tweetoscope est né d'une problématique courante dans le domaine de l'analyse de données massives en temps réel : comment transformer une application Java monolithique basée sur le pattern Observer en un système distribué, scalable et résilient capable de traiter des flux continus de données à haut volume ?
+
+L'application initiale de Tweetoscope était conçue selon une architecture centralisée où un composant principal recevait les tweets, les filtrait, extrayait les hashtags et calculait les tendances, le tout dans un seul processus. Cette architecture, bien qu'élégante du point de vue conceptuel grâce au pattern Observer/Observable, souffrait de limitations critiques :
+
+\begin{itemize}
+    \item \textbf{Scalabilité limitée} : Impossible de paralléliser le traitement au-delà des capacités d'une seule machine
+    \item \textbf{Point de défaillance unique (SPOF)} : Une panne du processus principal entraîne l'arrêt complet du système
+    \item \textbf{Couplage fort} : Les composants étant dans le même espace mémoire, toute modification nécessitait la recompilation et le redéploiement de l'application entière
+    \item \textbf{Absence de persistance} : En cas de crash, toutes les données en cours de traitement étaient perdues
+\end{itemize}
+
+Dans le contexte du traitement de flux Twitter, ces limitations sont particulièrement problématiques : Twitter génère des centaines de millions de tweets par jour, et les pics de trafic lors d'événements majeurs peuvent saturer une architecture non distribuée.
+
+\subsection{Objectifs de la Refactorisation}
+
+L'objectif principal de ce projet était de transformer l'architecture monolithique en un système distribué moderne, en s'appuyant sur des technologies éprouvées de l'écosystème Big Data :
+
+\begin{enumerate}
+    \item \textbf{Apache Kafka comme backbone de communication} : 
+    \begin{itemize}
+        \item Implémenter un système de messaging publish-subscribe pour découpler les composants
+        \item Garantir la durabilité et la réplication des messages
+        \item Permettre le rejeu des événements pour l'analyse historique ou la récupération après panne
+    \end{itemize}
+    
+    \item \textbf{Conteneurisation avec Docker} :
+    \begin{itemize}
+        \item Encapsuler chaque microservice dans un conteneur indépendant
+        \item Garantir la reproductibilité de l'environnement d'exécution
+        \item Faciliter le déploiement sur différentes plateformes
+    \end{itemize}
+    
+    \item \textbf{Orchestration avec Kubernetes} :
+    \begin{itemize}
+        \item Automatiser le déploiement, la scalabilité et la gestion des conteneurs
+        \item Implémenter l'auto-réparation et la haute disponibilité
+        \item Permettre le scaling horizontal automatique en fonction de la charge
+    \end{itemize}
+    
+    \item \textbf{Pipeline CI/CD avec GitLab} :
+    \begin{itemize}
+        \item Automatiser les tests unitaires et l'analyse de qualité de code
+        \item Garantir la non-régression à chaque modification
+        \item Faciliter le déploiement continu
+    \end{itemize}
+\end{enumerate}
+
+\subsection{Mise en Place et Sécurité : Étude du Code Initial}
+
+\subsubsection{Analyse du Code Legacy (Tâche 5)}
+
+L'étude approfondie du code initial a révélé plusieurs aspects critiques :
+
+\textbf{Architecture Observer/Observable :} Le pattern était correctement implémenté avec une interface \texttt{TweetObserver} et une classe abstraite \texttt{TweetObservable}. Cependant, cette approche synchrone et mono-thread ne pouvait pas gérer efficacement un flux à haute vélocité.
+
+\textbf{Chaîne de responsabilité pour les filtres :} L'implémentation de la classe \texttt{TweetFilter} avec la méthode \texttt{applyFilterChain()} utilisait intelligemment le pattern Chain of Responsibility. Cette conception modulaire a été préservée dans la refactorisation, chaque filtre devenant un composant indépendant.
+
+\textbf{Extraction des hashtags :} L'utilisation de la bibliothèque \texttt{twitter-text} pour l'extraction des hashtags était déjà présente et a été maintenue car elle gère correctement les spécificités Unicode et les règles de Twitter.
+
+\textbf{Points de friction identifiés :}
+\begin{itemize}
+    \item Absence de mécanisme de back-pressure : si les observateurs étaient lents, tout le système ralentissait
+    \item Gestion d'état en mémoire : les comptages de hashtags n'étaient pas persistants
+    \item Configuration en dur : les paramètres (langues, dates) étaient codés en dur dans les classes
+\end{itemize}
+
+\subsubsection{Stratégie de Données : Utilisation de MockTwitterStream (Tâche 5)}
+
+\textbf{Décision Architecturale : Pas d'API Twitter Réelle}
+
+Pour ce projet, nous n'utilisons \textbf{plus l'API Twitter réelle} car devenue payante, l'accès à l'API nécessite un abonnement mensuel.
+Cette contrainte nous a conduits à développer des sources de données mockées, qui présentent néanmoins des avantages pour un projet d'apprentissage :
+
+\begin{itemize}
+    \item \textbf{Reproductibilité} : Les données mockées sont déterministes, permettant des tests cohérents
+    \item \textbf{Contrôle} : Possibilité de tester des scénarios spécifiques (pics de charge, hashtags particuliers)
+    \item \textbf{Pas de dépendance externe} : L'équipe peut travailler sans connexion Internet
+\end{itemize}
+
+\textbf{Quatre Sources de Tweets Implémentées :}
+
+Notre architecture offre quatre modes de génération de tweets, sélectionnables via la variable d'environnement \texttt{TWEETS\_SOURCE} :
+
+\begin{enumerate}
+    \item \textbf{MockTwitterStreamRandom} : Génère des tweets aléatoires en continu
+    \item \textbf{MockTwitterStreamRecorded (mini)} : Rejoue 50 tweets depuis \texttt{TestBases/miniTestBase.txt}
+    \item \textbf{MockTwitterStreamRecorded (large)} : Rejoue 1000+ tweets depuis \texttt{TestBases/largeTestBase.txt}
+    \item \textbf{MockTwitterStreamScenario} : 10 tweets prédéfinis pour tests unitaires
+\end{enumerate}
+
+\textbf{Configuration Dynamique dans docker-compose.yml :}
+
+\begin{lstlisting}[language=yaml]
+tweets-producer:
+  image: louis6412/tweetoscope-producer:v1
+  environment:
+    TWEETS_SOURCE: "${TWEETS_SOURCE:-large}"
+\end{lstlisting}
+
+\textbf{Sélection dans le Code Java :}
+
+\begin{lstlisting}[language=Java]
+public static void main(String[] args) {
+    String bootstrapServers = args[0];
+    String source = System.getenv().getOrDefault("TWEETS_SOURCE", "large");
+    
+    TweetsProducer producer;
+    switch (source) {
+        case "scenario":
+            logger.info("Using MockTwitterStreamScenario");
+            producer = new MockTwitterStreamScenario(bootstrapServers);
+            break;
+        case "mini":
+            logger.info("Using MockTwitterStreamRecorded (mini)");
+            producer = new MockTwitterStreamRecorded(bootstrapServers, 
+                                                     "TestBases/miniTestBase.txt");
+            break;
+        case "large":
+            logger.info("Using MockTwitterStreamRecorded (large)");
+            producer = new MockTwitterStreamRecorded(bootstrapServers, 
+                                                     "TestBases/largeTestBase.txt");
+            break;
+        case "random":
+        default:
+            logger.info("Using MockTwitterStreamRandom");
+            producer = new MockTwitterStreamRandom(bootstrapServers);
+    }
+    
+    new Thread(producer).start();
+}
+\end{lstlisting}
+
+\textbf{Avantages Pédagogiques :}
+
+Cette contrainte (API payante) s'est révélée bénéfique car elle nous a permis de nous concentrer sur l'essentiel du projet : l'architecture distribuée avec Kafka, Docker et Kubernetes. En production avec un budget disponible, l'intégration avec l'API Twitter/X réelle serait triviale : il suffirait d'implémenter une nouvelle classe \texttt{RealTwitterStreamAPI extends TweetsProducer} avec gestion sécurisée du Bearer Token via Kubernetes Secrets.
+
+\newpage
+\section{Kafka : Cœur de la Refactorisation}
+
+Apache Kafka constitue la colonne vertébrale de notre architecture distribuée. Il permet de découpler les microservices, de persister les flux de données et d'assurer une bonne tolérance aux pannes.
+
+\subsection{Travaux préparatoires (Tâches 6 et 7)}
+
+En l'absence d'accès à l'API Twitter (devenue payante), nous avons défini plusieurs sources de données simulées :
+
+\begin{itemize}
+    \item MockTwitterStreamRandom : génération continue de tweets aléatoires.
+    \item MockTwitterStreamRecorded (mini et large) : rejeu de jeux de données enregistrés pour les tests fonctionnels et de charge.
+    \item MockTwitterStreamScenario : petit scénario contrôlé, destiné aux tests unitaires.
+\end{itemize}
+
+Ces sources permettent de rejouer des scénarios identiques, ce qui est essentiel pour la reproductibilité et le débogage.
+
+Nous avons aussi complété la chaîne de filtres avec RecentTweetFilter, qui ne conserve que les tweets postérieurs à une date seuil. Cela permet de simuler un flux quasi temps réel lors du rejeu de données historiques.
+
+\subsection{Choix architecturaux (Tâche 8)}
+
+\subsubsection{Architecture globale}
+
+L'architecture Kafka repose sur un pipeline de cinq microservices indépendants :
+
+\begin{itemize}
+    \item TweetsProducer : ingestion des tweets bruts.
+    \item TweetsFilter : application de la chaîne de filtres (langue, tweet non vide, date minimale, etc.).
+    \item HashtagExtractor : extraction des hashtags et création de messages métier.
+    \item HashtagCounter : comptage continu des hashtags via Kafka Streams et production d'un classement.
+    \item WebVisualizer : exposition du classement via une API HTTP et une interface web.
+\end{itemize}
+
+Chaque service ne connaît que les topics Kafka qu'il consomme et qu'il produit. Ce découplage fort facilite l'évolution, les tests et le remplacement des composants.
+
+\subsubsection{Stratégie de topics Kafka}
+
+Nous avons défini les topics fonctionnels principaux suivants :
+
+\begin{itemize}
+    \item \textbf{raw-tweets} : tweets bruts produits par TweetsProducer et consommés par TweetsFilter. Réseau de transit, rétention courte, objectif principal de debug.
+    \item \textbf{filtered-tweets} : tweets déjà filtrés, consommés par HashtagExtractor. Ce topic peut être réutilisé par d'autres services (par exemple analyse de sentiment).
+    \item \textbf{hashtags} : messages métier contenant les hashtags extraits et des métadonnées (horodatage, identifiant du tweet, etc.). La clé de partition est le hashtag afin de regrouper toutes les occurrences d'un même hashtag sur une même partition.
+    \item \textbf{leaderboard} : classement des hashtags produit par HashtagCounter et consommé par WebVisualizer. Un seul topic, une partition, et une politique de compactage pour ne conserver que l'état le plus récent.
+\end{itemize}
+
+Cette stratégie permet :
+\begin{itemize}
+    \item de distribuer la charge sur plusieurs partitions pour les flux volumineux,
+    \item de garantir la localité des données pour le traitement stateful (même hashtag toujours sur la même partition),
+    \item de disposer d'un état global simple à consommer pour l'affichage (leaderboard).
+\end{itemize}
+
+\subsection{Implantation des microservices (Tâche 9)}
+
+Les microservices communiquent uniquement via Kafka :
+
+\begin{itemize}
+    \item TweetsProducer garantit une production fiable des tweets vers raw-tweets, avec des mécanismes de retry et de confirmation d'écriture côté broker.
+    \item TweetsFilter consomme les tweets bruts, applique la chaîne de filtres et publie uniquement les tweets valides vers filtered-tweets. Les offsets sont gérés manuellement afin de ne pas perdre de messages.
+    \item HashtagExtractor lit les tweets filtrés, extrait tous les hashtags et publie un message par hashtag dans le topic hashtags, en utilisant le hashtag comme clé.
+    \item HashtagCounter utilise Kafka Streams pour compter en continu les occurrences de chaque hashtag, stocker l'état localement et publier régulièrement un classement (Top N) dans le topic leaderboard.
+    \item WebVisualizer consomme le leaderboard via Kafka et met à jour une représentation en mémoire exposée via HTTP pour le front-end.
+\end{itemize}
+
+Kafka Streams apporte le support natif du traitement stateful (stockage local, changelog, restauration automatique) et des garanties de traitement au moins une fois ou exactement une fois suivant la configuration.
+
+\subsection{Analyse initiale des risques avant Kubernetes}
+
+Avant l'introduction de Kubernetes, l'architecture basée sur Docker Compose présentait plusieurs limites :
+
+\begin{itemize}
+    \item \textbf{Panne d'un consommateur} (par exemple HashtagCounter) : les messages s'accumulent dans le topic, le classement n'est plus mis à jour. Il faut redémarrer manuellement le conteneur, puis attendre que le service rattrape son retard.
+    \item \textbf{Panne d'un producteur} (TweetsProducer) : le pipeline continue à fonctionner, mais plus aucun nouveau tweet n'est injecté. La reprise dépend d'un redémarrage manuel ou d'une simple politique de redémarrage automatique.
+    \item \textbf{Panne du broker Kafka} : c'est un point de défaillance unique dans notre configuration simple. Si Kafka tombe, l'ensemble du système est indisponible.
+    \item \textbf{Risques réseau et rééquilibrage} : Kafka Streams gère déjà une partie de ces risques via la coordination de groupe, les heartbeats et la restauration d'état, mais cela ne remplace pas des mécanismes d'orchestration de plus haut niveau.
+\end{itemize}
+
+En résumé, Kafka apporte déjà une bonne base de résilience (durabilité, stockage des offsets, changelogs), mais l'absence d'orchestration avancée (redémarrage automatique, distribution sur plusieurs nœuds, haute disponibilité du cluster Kafka) rend l'architecture sensible à certaines pannes. Ces limitations motivent le passage à Kubernetes.
+
+\section{Docker : Conteneurisation de l'Application}
+
+La conteneurisation avec Docker nous a permis de transformer Tweetoscope en un ensemble de microservices facilement déployables et reproductibles.
+
+\subsection{Principe de conteneurisation}
+
+Chaque microservice (producer, filter, extractor, counter, web-visualizer, Kafka, topics-init, zookeeper) dispose d'une image Docker dédiée. L'idée directrice est la suivante :
+
+\begin{itemize}
+    \item Utilisation d'une image de base Java cohérente pour tous les services applicatifs.
+    \item Packaging des artefacts nécessaires (fichiers JAR, dépendances, fichiers de tests pour les flux enregistrés).
+    \item Définition d'un point d'entrée standard lançant le service avec les bons paramètres.
+\end{itemize}
+
+Cette approche garantit que le même binaire tourne en local, sur le cluster de TP et dans tout autre environnement cible.
+
+\subsection{Orchestration avec Docker Compose}
+
+Avant Kubernetes, nous avons utilisé Docker Compose comme premier niveau d'orchestration pour lancer l'ensemble de l'architecture sur une seule machine.
+
+Le fichier docker-compose.yml décrit :
+
+\begin{itemize}
+    \item les services applicatifs (producer, filter, extractor, counter, visualizer) et les services techniques (Kafka, zookeeper, initialisation des topics),
+    \item un réseau commun permettant aux conteneurs de communiquer par nom de service (par exemple kafka:9092),
+    \item des volumes pour persister les données de Kafka et de zookeeper,
+    \item des dépendances de démarrage pour s'assurer que Kafka et zookeeper sont opérationnels avant de lancer les microservices,
+    \item des redirections de ports pour accéder au broker Kafka et à l'interface web depuis l'extérieur.
+\end{itemize}
+
+Docker Compose a été un outil très utile pour :
+
+\begin{itemize}
+    \item tester rapidement l'architecture distribuée en local,
+    \item itérer sur la configuration Kafka et les paramètres des services,
+    \item vérifier le bon fonctionnement bout en bout avant de passer à Kubernetes.
+\end{itemize}
+
+\subsection{Limites de l'approche Docker Compose}
+
+Malgré ses avantages, Docker Compose montre vite ses limites pour un système distribué orienté production :
+
+\begin{itemize}
+    \item pas de scheduling avancé sur plusieurs nœuds,
+    \item mécanismes de redémarrage et de scaling restreints,
+    \item gestion manuelle de la haute disponibilité (par exemple pour Kafka),
+    \item peu d'intégration native avec des outils de supervision et d'alerte.
+\end{itemize}
+
+C'est pour ces raisons que nous avons ensuite déplacé l'architecture vers Kubernetes, qui apporte des mécanismes d'auto-guérison, de scaling et une meilleure séparation entre déploiement, configuration et infrastructure.
+
+\newpage
+\section{Déploiement Kubernetes et analyse de résilience}
+
+\subsection{Déploiement sur le cluster}
+
+Nous avons déployé l'architecture Tweetoscope sur le cluster Kubernetes du TP (namespace \texttt{student05-ns}) en utilisant les images Docker générées automatiquement par notre pipeline GitLab CI/CD et avec les images mises sur Docker Hub.
+
+Les microservices suivants ont été déployés avec succès :
+\begin{itemize}
+    \item tweets-producer
+    \item tweets-filter
+    \item hashtag-extractor
+    \item hashtag-counter
+    \item web-visualizer
+    \item kafka
+    \item kafka-topics-init
+\end{itemize}
+
+Contrairement aux difficultés initiales, nous avons finalement réussi à faire fonctionner Kafka correctement dans le cluster.
+
+Chaque service repose sur un \texttt{Deployment} avec un replica unique, une configuration simplifiée et un mécanisme de redémarrage automatique géré par Kubernetes. Les journaux indiquent le bon fonctionnement du pipeline de données : le producer génère bien des tweets, les filtres et extracteurs les traitent, et les compteurs mettent à jour les statistiques.
+
+\subsection{Tests de résilience}
+
+Nous avons testé la tolérance aux pannes en supprimant volontairement un pod, par exemple le \texttt{web-visualizer} :
+\begin{verbatim}
+kubectl delete pod web-visualizer-xxxxx
+\end{verbatim}
+
+Le comportement observé est conforme aux mécanismes de résilience de Kubernetes :
+\begin{itemize}
+    \item le ReplicaSet recrée automatiquement un nouveau pod,
+    \item le service redevient disponible en quelques secondes,
+    \item l'ensemble du pipeline, incluant Kafka, continue à fonctionner normalement.
+\end{itemize}
+
+Ce test confirme la capacité d'auto-guérison apportée par Kubernetes, en contraste avec une exécution classique sous Docker Compose.
+
+\subsection{Analyse de la tolérance aux pannes}
+
+Kubernetes apporte plusieurs mécanismes améliorant la robustesse globale :
+\begin{itemize}
+    \item redéploiement automatique des pods en cas de crash (ReplicaSet),
+    \item séparation claire entre configuration, images et orchestration,
+    \item capacité à maintenir l'état désiré même en cas de panne.
+\end{itemize}
+
+Le fonctionnement correct de Kafka sur le cluster permet de valider l'ensemble du pipeline distribué. Pour une résilience accrue, une amélioration future pourrait consister à déployer Kafka en mode distribué via un StatefulSet (par exemple avec Strimzi), permettant une meilleure persistance et une haute disponibilité.
+
+Dans l'ensemble, l'architecture Tweetoscope déployée sur Kubernetes fonctionne correctement et bénéficie des mécanismes essentiels d'orchestration, d'auto-guérison et de robustesse inhérents à Kubernetes.
+
+\newpage
+\section{CI/CD : Automatisation avec GitLab}
+
+Le pipeline CI/CD garantit la qualité à chaque commit et automatise le déploiement. C'est un élément essentiel pour un projet de grande envergure géré par plusieurs personnes tel que Tweetoscope.
+
+\subsection{CI/CD Pipeline}
+
+Cette partie a été rédigée à la main, sans utiliser d'IA, en se référant à des exemples sur internet et aux travaux réalisés lors des séances de TP.
+
+La pipeline CI/CD est composée des jobs suivants :
+
+\begin{itemize}
+    \item \textbf{latex\_2\_pdf\_job} : Convertit le rapport LaTeX en PDF et le stocke temporairement dans le dossier \texttt{build/pdf} pendant 1 heure.
+    \item \textbf{unit\_test\_job} : Lance les tests unitaires du projet.
+    \item \textbf{tests\_reports\_job} : Génère le rapport Jacoco sur les parties de code couvertes par les tests unitaires et le stocke temporairement dans \texttt{target} pendant 1 jour.
+    \item \textbf{pages} : Copie le PDF et le rapport Jacoco pour les publier sur les GitLab Pages du projet, dans le dossier \texttt{public}, jusqu’à la prochaine mise à jour.
+    \item \textbf{sonar\_analysis\_job} : Exécute une analyse SonarCloud pour vérifier la qualité du code.
+    \item \textbf{build\_jar\_tweetoscope} : Construit le fichier \texttt{.jar} du projet Tweetoscope pour vérifier que le projet se compile correctement et pour préparer la création des images Docker. Le build est stocké dans \texttt{target} pendant 1 heure.
+    \item \textbf{create\_docker\_image\_job} : Crée les images Docker de chaque conteneur (filter, producer, counter, extractor, Kafka, topics-init, visualizer, zookeeper) et les publie dans le Container Registry du dépôt GitLab.
+\end{itemize}
+
+\subsection{Comportement de la pipeline selon la branche}
+
+\subsubsection{Push sur une branche}
+
+Lors d’un push sur une branche, la pipeline est utilisée pour vérifier le bon fonctionnement du projet malgré les modifications apportées et visualiser les changements, tout en limitant le temps d’exécution :
+
+\begin{itemize}
+    \item \textbf{Jobs exécutés :}
+    \begin{itemize}
+        \item \textbf{latex\_2\_pdf\_job} : Pour visualiser les modifications dans le document LaTeX.
+        \item \textbf{unit\_test\_job} : Pour vérifier le bon fonctionnement du code.
+        \item \textbf{tests\_reports\_job} : Pour vérifier la couverture du code par les tests unitaires.
+        \item \textbf{build\_jar\_tweetoscope} : Pour vérifier que le projet se compile correctement.
+    \end{itemize}
+    \item \textbf{Jobs non exécutés :}
+    \begin{itemize}
+        \item \textbf{pages} : On ne souhaite pas publier une mise à jour des Pages après chaque commit.
+        \item \textbf{sonar\_analysis\_job} : La version gratuite de SonarCloud n’autorise l’analyse que sur une seule branche (main).
+        \item \textbf{create\_docker\_image\_job} : Les images Docker ne sont mises à jour qu’après un merge sur main.
+    \end{itemize}
+\end{itemize}
+
+\subsubsection{Merge/Push sur la branche main}
+
+Tous les jobs de la pipeline sont exécutés afin de vérifier le code, publier les mises à jour des images Docker et mettre à jour les Pages GitLab.
+
+\subsection{GitLab Pages (Tâche 13)}
+
+GitLab Pages stocke dans le dossier \texttt{public} les dernières versions du rapport Jacoco et du PDF généré.
+
+\begin{itemize}
+    \item Le rapport Jacoco est accessible via un lien direct vers les Pages.
+    \item Le PDF est accessible via un chemin absolu, ce qui permet de conserver le même lien malgré les mises à jour.
+    \item Tous les liens sont renseignés dans le fichier \texttt{README.md} du dépôt.
+\end{itemize}
+
+\subsection{Intégration des Tests unitaires (Tâche 14)}
+
+Pour cette partie, nous avons utilisé une IA pour comprendre le fonctionnement et l’implémentation des tests unitaires, notamment pour les méthodes et classes privées.
+
+Après avoir reçu un exemple de l’IA, nous avons implémenté nous-mêmes les tests unitaires restants.
+
+Au total, \textbf{36 tests unitaires} ont été créés sur la partie \texttt{tweetsFilter} du projet, couvrant uniquement le code que nous avons développé (et non les bibliothèques externes comme JSON ou Kafka).
+
+\begin{longtable}{|l|c|}
+    \hline
+    \textbf{Fichier} & \textbf{Couverture Jacoco} \\
+    \hline
+    TweetFilter & 10\% \\
+    \hline
+    RecentTweetFilter & 100\% \\
+    \hline
+    LangTweetFilter & 100\% \\
+    \hline
+    EmptyTweetFilter & 100\% \\
+    \hline
+    \textbf{Total} & 19\% \\
+    \hline
+\end{longtable}
+
+La couverture globale reste faible en raison des nombreuses méthodes Kafka dans \texttt{TweetFilter}, difficiles à tester par des tests unitaires classiques.
+
+\subsection{Docker Images (Tâche 15)}
+
+Pour cette partie, nous avons utilisé les travaux réalisés en TP pour créer nos images Docker.
+
+\begin{itemize}
+    \item L’IA nous a aidé à générer un Personal Access Token et à l’utiliser pour que Kaniko puisse accéder au Container Registry privé.
+    \item Un premier build du projet est effectué via le job \texttt{build\_jar\_tweetoscope}.
+    \item Le job \texttt{create\_docker\_image\_job} récupère le build à travers les artefacts et copie uniquement les parties nécessaires dans chaque conteneur.
+\end{itemize}
+
+Une optimisation aurait été possible en ne passant au conteneur que les fichiers nécessaires, mais cela aurait nécessité de restructurer le projet en créant un \texttt{pom.xml} pour chaque service. Nous avons préféré conserver une approche simple et centralisée.
+
+Les images sont mises à jour à chaque push/merge sur la branche main et sont accessibles dans le Container Registry du dépôt.
+
+\subsection{Analyse de la qualité de code avec SonarCloud (Tâche 16)}
+
+\begin{itemize}
+    \item Nous avons créé un compte SonarCloud, ajouté notre dépôt et configuré l’analyse pour qu’elle s’exécute automatiquement sur la branche main via le job \texttt{sonar\_analysis\_job}.
+    \item Lors de la première analyse, des problèmes de type “Blocker” et “High” ont été identifiés et corrigés.
+    \item Pour des raisons de temps, les problèmes “Medium” et “Low” n’ont pas été traités.
+\end{itemize}
+
+\subsection{Conclusion}
+
+La partie la plus difficile a été la création des images Docker avec Kaniko :
+
+\begin{itemize}
+    \item Comprendre comment rendre le dépôt privé accessible à Kaniko a été complexe.
+    \item Adapter les Dockerfiles pour copier le build complet plutôt que de reconstruire chaque projet a posé plusieurs problèmes techniques.
+\end{itemize}
+
+La partie du projet sur GitLab CI/CD a été très instructive :
+
+\begin{itemize}
+    \item Nous avons appris à créer et gérer des pipelines.
+    \item Nous avons découvert l’importance et l’utilité des tests unitaires.
+    \item Nous avons appris à gérer des Dockerfiles et un Personal Access Token dans GitLab.
+\end{itemize}
+
+\newpage
+\section{Conclusion et Bilan}
+
+\subsection{Démonstration (Tâche 17)}
+
+Partie Docker et Kafka en local :
+
+La première partie de la vidéo (durée : 5 minutes) présente l'architecture Tweetoscope en environnement local avec Docker Compose. La démonstration illustre :
+
+\begin{itemize}
+    \item l'introduction du projet et la présentation du découpage en 5 microservices communicant via Apache Kafka,
+    \item l'explication du fichier \texttt{docker-compose.yml} et de la configuration des services (Zookeeper, Kafka, Producer, Filter, Extractor, Counter, Visualizer),
+    \item le lancement de l'architecture complète avec \texttt{docker-compose up -d --build} et la vérification de l'état des conteneurs via \texttt{docker ps},
+    \item le suivi du flux de données à travers les logs des différents services, montrant le trajet d'un tweet depuis son ingestion jusqu'à son affichage dans le leaderboard web (accessible sur \texttt{localhost:8080}),
+    \item un test de résilience locale en coupant brutalement le conteneur \texttt{tweets-producer} via \texttt{docker stop}, démontrant que le reste de l'application continue de fonctionner grâce à la persistance des données dans Kafka.
+\end{itemize}
+
+Cette démonstration permet de visualiser concrètement le fonctionnement de l'architecture distribuée en local et de comprendre les mécanismes de découplage apportés par Kafka, tout en identifiant les limites de Docker Compose (points de défaillance uniques, absence de haute disponibilité native).
+
+\bigskip
+
+Partie Kubernetes et déploiement :
+
+La vidéo de démonstration présente le fonctionnement de Tweetoscope déployé sur le cluster Kubernetes de l'école et illustre la résilience du système face à des pannes simulées.
+
+La séquence de démonstration est la suivante :
+
+\begin{itemize}
+    \item Vérification de l'état du cluster (\texttt{kubectl get pods}) afin de montrer que Kafka, les microservices et le web-visualizer sont correctement déployés.
+    \item Déploiement complet de l'architecture à partir des manifestes Kubernetes reliés aux images Docker générées par la pipeline GitLab CI/CD.
+    \item Suppression volontaire d'un pod (par exemple \texttt{kubectl delete pod web-visualizer-xxxxx}) pour tester la tolérance aux pannes.
+    \item Observation de la regénération automatique du pod par le ReplicaSet et vérification que le pipeline Kafka continue de fonctionner sans interruption.
+\end{itemize}
+
+La vidéo démontre ainsi que :
+\begin{itemize}
+    \item l'architecture se déploie correctement sur le cluster de l'école,
+    \item les microservices restent stables lors d'une panne simulée,
+    \item Kubernetes assure une auto-guérison rapide et efficace,
+    \item la seule limite rencontrée concerne l'accès réseau à l'interface finale depuis l'extérieur du cluster.
+\end{itemize}
+
+
+\subsubsection{Compétences Techniques Acquises}
+
+Partie Kafka :
+
+La maîtrise d'Apache Kafka a été au cœur de ce projet. Nous avons acquis des compétences solides sur :
+
+\begin{itemize}
+    \item la conception d'une architecture publish-subscribe avec topics, partitions et consumer groups,
+    \item l'utilisation de Kafka Streams pour le traitement stateful et les aggrégations en temps réel,
+    \item la compréhension des mécanismes de persistence (logs, offsets, changelog topics),
+    \item la gestion du partitionnement par clé pour garantir la localité des données,
+    \item la configuration des producers et consumers avec gestion des acquittements et du rebalancing.
+\end{itemize}
+
+\bigskip
+
+Partie Docker :
+
+La conteneurisation a été essentielle pour assurer la portabilité et la reproductibilité de notre système. Nous avons développé des compétences sur :
+
+\begin{itemize}
+    \item la création de Dockerfiles optimisés pour chaque microservice,
+    \item l'orchestration locale avec Docker Compose (networks, volumes, dépendances),
+    \item la gestion des images multi-stages pour réduire la taille des conteneurs,
+    \item la configuration des healthchecks et des politiques de redémarrage,
+    \item l'intégration avec les pipelines CI/CD pour la construction automatique d'images.
+\end{itemize}
+
+\bigskip
+
+Partie Kubernetes :
+
+Ce projet nous a permis de développer des compétences concrètes en déploiement et orchestration sur Kubernetes. Nous avons particulièrement progressé sur :
+
+\begin{itemize}
+    \item l'écriture et l'adaptation de manifestes \texttt{Deployment} et \texttt{Service},
+    \item l'utilisation de \texttt{kubectl} pour inspecter, déboguer et comprendre le comportement des pods,
+    \item la compréhension des notions de namespace, DNS interne et exposition de ports,
+    \item la mise en œuvre de tests de résilience en supprimant des pods pour observer le comportement d'auto-guérison.
+\end{itemize}
+
+\subsubsection{Difficultés Techniques Rencontrées}
+
+Partie Kafka :
+
+La compréhension et la mise en œuvre de Kafka Streams ont demandé beaucoup d'efforts. Au début, on ne comprenait pas bien comment les state stores fonctionnaient ni comment Kafka gérait la restauration d'état après un redémarrage. Il a fallu lire beaucoup de documentation pour comprendre les changelogs, les standby replicas et les mécanismes de rebalancing. La gestion de la sérialisation JSON avec les TypeAdapters personnalisés pour les dates a aussi posé problème.
+
+Un autre point difficile a été le choix de la stratégie de partitionnement. On devait s'assurer que tous les messages concernant un même hashtag arrivent sur la même partition pour que le comptage soit correct. On a dû expérimenter avec différentes configurations de partitions pour les topics hashtags et leaderboard avant de trouver le bon équilibre entre parallélisme et cohérence.
+
+La gestion des offsets et des acquittements a aussi demandé de la réflexion. On voulait éviter de perdre des messages en cas de crash, mais sans trop impacter les performances. On a dû choisir entre les modes at-least-once et exactly-once en fonction de chaque microservice et comprendre les implications de chaque choix.
+
+\bigskip
+
+Partie Docker :
+
+La création d'images Docker optimisées a été plus complexe que prévu. Au début, nos images étaient très lourdes car on copiait tout le projet avec toutes les dépendances Maven. On a dû apprendre à utiliser des images de base plus légères et à ne copier que le strict nécessaire (le JAR et les fichiers de données de test).
+
+La gestion des volumes pour la persistence des données Kafka et Zookeeper en local a aussi posé des problèmes. Quand on supprimait les conteneurs, on perdait parfois les topics et il fallait tout réinitialiser. On a dû comprendre comment Docker gère les volumes et configurer correctement docker-compose.yml pour que les données persistent entre les redémarrages.
+
+Les dépendances entre conteneurs (healthchecks, depends\_on) ont aussi demandé des ajustements. Même avec depends\_on, certains services démarraient avant que Kafka soit complètement prêt, ce qui causait des erreurs de connexion. On a dû ajouter des scripts d'attente et des mécanismes de retry dans nos services.
+
+\bigskip
+
+Partie Kubernetes :
+
+La principale difficulté a concerné le déploiement de Kafka sur Kubernetes. Le pod Kafka refusait de démarrer lors des premiers essais, sans erreurs explicites. La résolution a nécessité plusieurs itérations sur les variables d'environnement, les dépendances avec zookeeper et la lecture de la documentation.
+
+Une deuxième difficulté importante provenait de la configuration réseau du cluster de l'école. Ne pouvant pas accéder aux ports des nœuds, nous ne pouvions pas visualiser directement l'interface web de Tweetoscope. Nous avons contourné cette limite en vérifiant la génération du HTML via \texttt{curl}, ce qui confirmait le bon fonctionnement du web-visualizer.
+
+D'autres points de complexité ont également été rencontrés :
+\begin{itemize}
+    \item synchronisation du démarrage entre Kafka, zookeeper et les microservices,
+    \item comportement de Kafka Streams lors du redémarrage des pods,
+    \item difficulté à tester unitairement les parties fortement couplées à Kafka.
+\end{itemize}
+
+Ces difficultés nous ont amené à renforcer nos compétences en debug (analyse de logs, essais progressifs) et en compréhension des mécanismes internes de Kubernetes.
+
+
+\subsection{Utilisation des Outils d'IA (Tâche 17)}
+
+Partie Kafka :
+
+Pour la partie Kafka, l'IA nous a aidé ponctuellement à comprendre certains concepts complexes. Par exemple, quand on a découvert Kafka Streams et les state stores, on a demandé à ChatGPT des explications sur le fonctionnement des changelogs et de la restauration d'état. L'IA nous a donné une vue d'ensemble qui nous a permis de mieux comprendre la documentation officielle, mais on a dû ensuite tout implémenter nous-mêmes.
+
+GitHub Copilot suggérait parfois de l'autocomplétion pour la configuration des producers et consumers (serializers, deserializers, propriétés), mais souvent les suggestions n'étaient pas adaptées à notre cas spécifique. On acceptait peut-être 20\% des suggestions sans modification. Pour la logique métier (extraction de hashtags, filtres, aggrégations), on a tout écrit manuellement.
+
+Les problèmes de partitionnement et de rebalancing ont été résolus entièrement par nous-mêmes en lisant la documentation Kafka et en faisant des tests. L'IA ne pouvait pas vraiment aider sur ces aspects car ils dépendent beaucoup du contexte spécifique de notre architecture.
+
+\bigskip
+
+Partie Docker :
+
+Pour Docker, l'IA a été utile pour comprendre certaines syntaxes de Dockerfile que nous ne connaissions pas bien. Par exemple, les instructions HEALTHCHECK ou les commandes d'attente pour s'assurer que Kafka soit prêt avant de lancer les autres services. Mais l'essentiel du travail (conception de l'architecture multi-conteneurs, configuration de docker-compose.yml) a été fait manuellement en s'inspirant des exemples des TPs.
+
+Les problèmes de volumes et de persistence ont été particulièrement difficiles à résoudre. L'IA donnait des conseils génériques qui ne fonctionnaient pas toujours dans notre contexte. On a dû expérimenter nous-mêmes avec différentes configurations de volumes et de networks pour trouver la bonne approche.
+
+Pour la partie optimisation des images (réduction de taille, utilisation d'images de base légères), on a fait nos propres recherches et tests. L'IA suggérait parfois des approches multi-stage build, mais on a préféré garder une approche simple avec un build centralisé Maven.
+
+\bigskip
+
+Partie Kubernetes et déploiement :
+
+Nous avons utilisé l'IA de manière ponctuelle comme support technique, principalement pour déboguer notre code.
+
+
+\subsection{Conclusion Générale}
+
+Partie Kafka :
+
+La partie Kafka a été le cœur technique du projet. On a vraiment compris comment fonctionne un système de messaging distribué avec ses topics, partitions et consumer groups. Le plus enrichissant a été de voir comment Kafka Streams permet de faire du traitement stateful de manière robuste avec les state stores et les changelogs.
+
+Les choix architecturaux qu'on a faits (nombre de partitions, stratégies de clés, politiques de rétention) ont un impact direct sur les performances et la robustesse du système. Ce n'est pas juste de la théorie, on a vu concrètement les conséquences de ces choix lors des tests de charge.
+
+Un point important qu'on retient : Kafka apporte beaucoup de garanties (durabilité, ordre des messages, rejeu possible), mais ça demande de bien comprendre les concepts pour les utiliser correctement. Les erreurs de configuration peuvent avoir des conséquences importantes (perte de messages, doublons, performances dégradées).
+
+\bigskip
+
+Partie Docker :
+
+Docker nous a permis de rendre notre application vraiment portable. Le fait que le même conteneur tourne en local, sur la CI/CD et sur le cluster est un énorme avantage. Plus de problèmes de "ça marche sur ma machine mais pas ailleurs".
+
+Docker Compose a été un excellent outil pour développer et tester localement. On pouvait lancer toute l'architecture avec une seule commande et voir immédiatement si nos modifications fonctionnaient. Ça a vraiment accéléré notre cycle de développement.
+
+Par contre, on a aussi vu les limites de Docker seul : pas de gestion automatique des pannes, pas de scaling dynamique, pas de distribution sur plusieurs machines. C'est là que Kubernetes apporte une vraie valeur ajoutée pour la production.
+
+\bigskip
+
+Partie Kubernetes :
+
+Le projet a permis de refactorer Tweetoscope en un système distribué complet basé sur Kafka, Docker et Kubernetes. Le pipeline a été validé en local puis sur le cluster de l'école, avec des tests de résilience qui ont confirmé la robustesse de l'architecture.
+
+\textbf{Compétences Acquises :}
+\begin{itemize}
+    \item architecture de messaging distribué avec Apache Kafka (topics, partitions, consumer groups),
+    \item traitement de flux en temps réel avec Kafka Streams et state stores,
+    \item conteneurisation et orchestration locale avec Docker et Docker Compose,
+    \item orchestration Kubernetes (Deployments, Services, ReplicaSets),
+    \item pipelines CI/CD avec GitLab (tests automatisés, analyse de qualité, build d'images),
+    \item qualité logicielle et debug distribué.
+\end{itemize}
+
+\textbf{Réflexion Personnelle :}
+
+Ce projet Tweetoscope a été une expérience complète et enrichissante qui nous a permis de comprendre concrètement comment concevoir, développer et déployer une application distribuée moderne. La transformation d'une application monolithique en microservices nous a confrontés aux défis réels du Big Data : gestion de la persistance avec Kafka, orchestration des conteneurs Docker, résilience avec Kubernetes, et automatisation via CI/CD.
+
+Chaque technologie apportait son lot de complexité : comprendre les mécanismes internes de Kafka Streams, maîtriser la configuration des volumes Docker, déboguer les pods Kubernetes, ou encore optimiser les pipelines GitLab. Mais c'est précisément cette difficulté qui a rendu l'apprentissage si concret. Nous ne nous sommes pas contentés de suivre des tutoriels ; nous avons dû expérimenter, échouer, comprendre nos erreurs et trouver des solutions adaptées à notre architecture spécifique.
+
+Au-delà des compétences techniques, ce projet nous a appris l'importance de la rigueur dans la conception d'architectures distribuées : chaque choix (nombre de partitions, stratégie de clé, politique de redémarrage) a des conséquences directes sur les performances et la robustesse du système. Cette expérience nous prépare directement aux environnements professionnels du Big Data et des microservices, où ces technologies sont devenues incontournables.
+
+\textbf{Remerciements :}
+
+Nous remercions l'équipe enseignante de CentraleSupélec pour l'encadrement de ce projet ambitieux, ainsi que les communautés open-source Apache Kafka et Kubernetes dont la documentation exemplaire a été une ressource inestimable.
+
+\end{document}

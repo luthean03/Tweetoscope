@@ -1,0 +1,172 @@
+###############################################################################
+# DOCKERFILE POUR L'INITIALISATION DES TOPICS KAFKA
+###############################################################################
+#
+# Cet fichier crée une image Docker contenant un script d'initialisation.
+# Ce script crée automatiquement les topics Kafka au démarrage du cluster.
+#
+# Topics créés :
+# 1. raw-tweets : tweets bruts (source du pipeline)
+# 2. filtered-tweets : tweets après filtrage
+# 3. hashtags : hashtags extraits
+# 4. hashtag-counter-changelog : state store interne
+# 5. leaderboard : résultats du comptage (top hashtags)
+#
+# Utilisation :
+#   docker build -f Dockerfile.topics-init -t topics-init:latest .
+#   docker run topics-init:latest
+#
+# Note : Ce container démarre une fois, crée les topics, puis s'arrête.
+#
+###############################################################################
+
+###############################################################################
+# ÉTAPE 1 : Image de base - Kafka de Confluent
+###############################################################################
+#
+# POURQUOI confluentinc/cp-kafka:7.4.0 ?
+# - Inclut les outils Kafka (kafka-topics, etc.)
+# - Compatible avec le broker Kafka utilisé
+# - Contient tous les scripts nécessaires
+#
+FROM confluentinc/cp-kafka:7.4.0
+
+###############################################################################
+# ÉTAPE 2 : Passer à l'utilisateur root (pour modifier les permissions)
+###############################################################################
+#
+# USER root
+# - L'image Confluent utilise l'utilisateur "appuser" par défaut
+# - Nous avons besoin de root pour modifier les permissions des fichiers
+# - On passe temporairement à root
+#
+USER root
+
+###############################################################################
+# ÉTAPE 3 : Copier le script d'initialisation
+###############################################################################
+#
+# SOURCE : src/main/java/tweetoscope/init-topics.sh
+# - Script bash qui crée les topics Kafka
+# - Contient les commandes kafka-topics --create
+#
+# DESTINATION : /usr/local/bin/init-topics.sh
+# - Répertoire standard pour les scripts exécutables
+# - Le script sera accessible de partout dans le container
+#
+COPY src/main/java/tweetoscope/init-topics.sh /usr/local/bin/init-topics.sh
+
+###############################################################################
+# ÉTAPE 4 : Rendre le script exécutable
+###############################################################################
+#
+# chmod +x /usr/local/bin/init-topics.sh
+# - Ajoute la permission d'exécution au script
+# - Permet de l'exécuter directement comme commande
+# - Sans cela : "permission denied" quand on le lance
+#
+RUN chmod +x /usr/local/bin/init-topics.sh
+
+###############################################################################
+# ÉTAPE 5 : Normaliser les line endings (Windows vs Unix)
+###############################################################################
+#
+# sed -i 's/\r$//' /usr/local/bin/init-topics.sh
+# - Corrige les problèmes de line endings (CRLF → LF)
+# - Problème : si le fichier est crée sous Windows, il a des \r\n
+# - Kafka s'attend à des \n uniquement
+# - Erreur typique sans cela : "#!/bin/bash\r: no such file or directory"
+#
+# Breakdown :
+# sed -i : in-place (modifie le fichier directement)
+# 's/\r$//' : remplace les \r en fin de ligne par rien
+# Résultat : CRLF → LF
+#
+RUN sed -i 's/\r$//' /usr/local/bin/init-topics.sh
+
+###############################################################################
+# ÉTAPE 6 : Revenir à l'utilisateur standard (appuser)
+###############################################################################
+#
+# USER appuser
+# - Revient à l'utilisateur "appuser" (défaut de l'image)
+# - Plus sûr que root pour exécuter le script
+# - Respecte les bonnes pratiques de sécurité Docker
+#
+USER appuser
+
+###############################################################################
+# ÉTAPE 7 : Définir l'ENTRYPOINT (exécute le script)
+###############################################################################
+#
+# ENTRYPOINT ["/usr/local/bin/init-topics.sh"]
+# - Lance le script d'initialisation au démarrage
+# - Le script :
+#   1. Attend que Kafka soit prêt
+#   2. Crée les topics avec la bonne configuration
+#   3. Vérifie que tout s'est bien passé
+#   4. Affiche les résultats
+#   5. Le container s'arrête
+#
+ENTRYPOINT ["/usr/local/bin/init-topics.sh"]
+
+###############################################################################
+# RÉSUMÉ DES ÉTAPES
+###############################################################################
+#
+# 1. Télécharge l'image Kafka de Confluent
+# 2. Passe à root (pour modifier les permissions)
+# 3. Copie le script d'initialisation
+# 4. Rend le script exécutable (chmod +x)
+# 5. Normalise les line endings (Windows → Unix)
+# 6. Revient à appuser (meilleure pratique)
+# 7. Définit le script comme entrypoint
+#
+# Type de container : JOB/INIT
+# - Ne tourne pas indéfiniment
+# - Démarre une fois, crée les topics, puis s'arrête
+# - Code de sortie 0 = succès, sinon erreur
+#
+# Utilisation dans docker-compose :
+#   depends_on:
+#     - zookeeper
+#     - kafka
+#   # Les topics-init attendent que kafka soit prêt
+#
+# Temps d'exécution : ~5-10 secondes
+# Taille finale : ~600-700 MB (même que l'image Kafka)
+#
+# SCRIPT D'INITIALISATION :
+# Le script init-topics.sh créé les topics suivants :
+#
+# 1. raw-tweets
+#    - Partitions : 3
+#    - Réplication : 1
+#    - Rétention : 1 heure
+#
+# 2. filtered-tweets
+#    - Partitions : 3
+#    - Réplication : 1
+#    - Rétention : 1 heure
+#
+# 3. hashtags
+#    - Partitions : 6 (plus de partitions = plus de parallélisme)
+#    - Réplication : 1
+#    - Rétention : 6 heures
+#
+# 4. hashtag-counter-changelog
+#    - Partitions : 6
+#    - Réplication : 1
+#    - Cleanup policy : compact (conserve le dernier message par clé)
+#    - Rétention : infinie (nécessaire pour les state stores)
+#
+# 5. leaderboard
+#    - Partitions : 1 (un seul leaderboard)
+#    - Réplication : 1
+#    - Cleanup policy : compact
+#    - Rétention : 24 heures
+#
+###############################################################################
+
+
+
